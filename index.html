@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Зацеперы 3D</title>
+<style>
+  body { margin: 0; overflow: hidden; background: #111; touch-action: none; }
+  canvas { display: block; }
+  #hud { position: fixed; top: 10px; left: 10px; color: #fff; font: 16px monospace; text-shadow: 1px 1px 2px #000; pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="hud">Подключение к серверу...</div>
+<script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
+<script>
+const hud = document.getElementById('hud');
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87a8c9);
+scene.fog = new THREE.Fog(0x87a8c9, 40, 120);
+
+const camera = new THREE.PerspectiveCamera(70, innerWidth/innerHeight, 0.1, 500);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.7));
+const sun = new THREE.DirectionalLight(0xffffff, 1);
+sun.position.set(10, 20, 10);
+scene.add(sun);
+
+const ground = new THREE.Mesh(new THREE.BoxGeometry(120, 1, 30), new THREE.MeshLambertMaterial({ color: 0x555555 }));
+ground.position.y = -0.5;
+scene.add(ground);
+
+function makeRail(z) {
+  const rail = new THREE.Mesh(new THREE.BoxGeometry(160, 0.2, 3), new THREE.MeshLambertMaterial({ color: 0x333333 }));
+  rail.position.set(0, 0.1, z);
+  scene.add(rail);
+}
+makeRail(-10);
+makeRail(10);
+
+const otherMeshes = {};
+const trainMeshes = {};
+let myId = null;
+let me = null;
+const keys = {};
+
+function updateHud() {
+  if (!me) return;
+  hud.textContent = 'Счёт: ' + me.score + ' | Игроков: ' + (Object.keys(otherMeshes).length + 1);
+}
+
+// ⚠️ ЗАМЕНИТЕ ЭТОТ АДРЕС НА ВАШ СЕРВЕР (обязательно wss://)
+const SERVER_URL = 'wss://ВАШ-АДРЕС.onrender.com';
+const ws = new WebSocket(SERVER_URL);
+
+ws.onopen = () => { hud.textContent = 'Ожидание игроков...'; };
+ws.onerror = () => { hud.textContent = 'Ошибка подключения!'; };
+
+ws.onmessage = e => {
+  const d = JSON.parse(e.data);
+  if (d.type === 'init') {
+    myId = d.id;
+    me = { ...d.players[d.id], vy: 0 }; // ИСПРАВЛЕНО: d.id вместо id
+    for (const pid in d.players) if (+pid !== d.id) addPlayerMesh(+pid, d.players[pid].color);
+    for (const c of d.coins) addCoin(c);
+    for (const t of d.trains) addTrain(t.id);
+    updateHud();
+  }
+  if (d.type === 'join') { if (d.id !== myId) addPlayerMesh(d.id, d.player.color); updateHud(); }
+  if (d.type === 'update') {
+    if (d.id === myId) { me.score = d.score; updateHud(); return; }
+    if (otherMeshes[d.id]) otherMeshes[d.id].position.set(d.x, d.y, d.z);
+  }
+  if (d.type === 'leave') { if (otherMeshes[d.id]) { scene.remove(otherMeshes[d.id]); delete otherMeshes[d.id]; } updateHud(); }
+  if (d.type === 'trains') { for (const tid in d.pos) if (trainMeshes[tid]) trainMeshes[tid].position.z = d.pos[tid]; }
+  if (d.type === 'coin') { if (coinMeshes[d.id]) { scene.remove(coinMeshes[d.id]); delete coinMeshes[d.id]; } }
+};
+
+function addPlayerMesh(id, color) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(1, 2, 1), new THREE.MeshLambertMaterial({ color }));
+  m.position.set(0, 1, 0); scene.add(m); otherMeshes[id] = m;
+}
+
+const coinMeshes = {};
+function addCoin(c) {
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.4, 0.1, 12), new THREE.MeshLambertMaterial({ color: 0xffd700 }));
+  m.position.set(c.x, c.y, c.z); m.rotation.x = Math.PI / 2; scene.add(m); coinMeshes[c.id] = m;
+}
+
+function addTrain(id) {
+  const group = new THREE.Group();
+  for (let i = 0; i < 3; i++) {
+    const car = new THREE.Mesh(new THREE.BoxGeometry(8, 3, 2.5), new THREE.MeshLambertMaterial({ color: id == 1 ? 0x2277cc : 0xcc4422 }));
+    car.position.x = i * 9; group.add(car);
+  }
+  group.position.set(0, 1.5, id == 1 ? -10 : 10); scene.add(group); trainMeshes[id] = group;
+}
+
+addEventListener('keydown', e => keys[e.code] = true);
+addEventListener('keyup', e => keys[e.code] = false);
+
+let touchActive = false;
+addEventListener('touchstart', e => { touchActive = true; });
+addEventListener('touchend', e => { touchActive = false; });
+
+const myMesh = new THREE.Mesh(new THREE.BoxGeometry(1, 2, 1), new THREE.MeshLambertMaterial({ color: 0x44ff88 }));
+scene.add(myMesh);
+
+const speed = 0.22;
+let vy = 0, onGround = true;
+
+function move() {
+  if (!me) return;
+  let dx = 0, dz = 0;
+  
+  if (keys['KeyW'] || keys['ArrowUp']) dz -= 1;
+  if (keys['KeyS'] || keys['ArrowDown']) dz += 1;
+  if (keys['KeyA'] || keys['ArrowLeft']) dx -= 1;
+  if (keys['KeyD'] || keys['ArrowRight']) dx += 1;
+  
+  if (touchActive) dz -= 1;
+
+  const len = Math.hypot(dx, dz); 
+  if (len > 0) { dx /= len; dz /= len; }
+  
+  me.x = Math.max(-28, Math.min(28, me.x + dx * speed));
+  me.z = Math.max(-3, Math.min(3, me.z + dz * speed));
+  
+  if ((keys['Space'] || touchActive) && onGround) { vy = 0.18; onGround = false; }
+  vy -= 0.012; me.y += vy;
+  if (me.y <= 1) { me.y = 1; vy = 0; onGround = true; }
+  
+  myMesh.position.set(me.x, me.y, me.z);
+  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'move', x: me.x, y: me.y, z: me.z }));
+  
+  camera.position.set(me.x, me.y + 7, me.z + 14);
+  camera.lookAt(me.x, me.y, me.z);
+}
+
+function animate() {
+  requestAnimationFrame(animate); 
+  move();
+  for (const id in coinMeshes) coinMeshes[id].rotation.y += 0.05;
+  renderer.render(scene, camera);
+}
+animate();
+</script>
+</body>
+</html>
